@@ -1,0 +1,33 @@
+# Nuxt 3 dev / build outputs
+.nuxt
+.output
+.data
+.nitro
+.cache
+dist
+
+# Node modules & logs
+node_modules
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Environment variables & secrets
+.env
+.env.*
+!.env.example
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea
+
+# Local Tesseract traineddata cache (jika sempat terunduh di root)
+*.traineddata
+
+# Opsional: file lokal/rahasia Antigravity jika ada (biasanya ~/.gemini sudah di luar repo)
+.agents/local/
