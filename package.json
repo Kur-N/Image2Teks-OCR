@@ -13,6 +13,8 @@
   "dependencies": {
     "@nuxtjs/tailwindcss": "^6.12.2",
     "@pinia/nuxt": "^0.5.5",
+    "@vercel/analytics": "^2.0.1",
+    "@vercel/speed-insights": "^2.1.1",
     "nuxt": "^3.13.2",
     "pinia": "^2.2.4",
     "tesseract.js": "^5.1.1",

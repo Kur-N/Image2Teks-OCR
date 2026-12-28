@@ -4,7 +4,12 @@ export default defineNuxtConfig({
   experimental: {
     appManifest: false
   },
-  modules: ['@pinia/nuxt', '@nuxtjs/tailwindcss'],
+  modules: [
+    '@pinia/nuxt',
+    '@nuxtjs/tailwindcss',
+    '@vercel/analytics',
+    '@vercel/speed-insights'
+  ],
   runtimeConfig: {
     visionApiKey: '',
     visionApiUrl: 'https://generativelanguage.googleapis.com/v1beta/models',
