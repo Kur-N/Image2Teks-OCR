@@ -11,6 +11,7 @@ interface GenerateContentPart {
 }
 
 interface GenerateContentCandidate {
+  finishReason?: string
   content?: {
     parts?: GenerateContentPart[]
   }
@@ -18,19 +19,88 @@ interface GenerateContentCandidate {
 
 interface GenerateContentResponse {
   candidates?: GenerateContentCandidate[]
+  promptFeedback?: {
+    blockReason?: string
+  }
 }
 
-function extractTextFromGenerateContent(response: GenerateContentResponse): string {
-  const parts = response.candidates?.[0]?.content?.parts
+interface RawVisionItem {
+  column?: number
+  no?: string
+  date?: string
+  reference?: string
+  text?: string
+  line?: string
+  content?: string
+  bbox?: VisionNoteEntry['bbox']
+}
+
+function extractTextFromGenerateContent(response: GenerateContentResponse): {
+  text: string
+  finishReason: string | null
+  blockReason: string | null
+} {
+  const candidate = response.candidates?.[0]
+  const finishReason = candidate?.finishReason ?? null
+  const blockReason = response.promptFeedback?.blockReason ?? null
+  const parts = candidate?.content?.parts
   if (Array.isArray(parts)) {
     const textParts = parts
       .filter((part) => typeof part.text === 'string')
       .map((part) => part.text as string)
     if (textParts.length > 0) {
-      return textParts.join('\n')
+      return { text: textParts.join('\n'), finishReason, blockReason }
     }
   }
-  return '[]'
+  return { text: '', finishReason, blockReason }
+}
+
+function stripCodeFences(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim()
+}
+
+function parseVisionEntries(rawContent: string, defaultColumn: 1 | 2): VisionNoteEntry[] {
+  const cleaned = stripCodeFences(rawContent)
+  if (!cleaned) {
+    throw new Error('Model returned an empty response.')
+  }
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(cleaned)
+  } catch {
+    const arrayMatch = cleaned.match(/\[[\s\S]*\]/)
+    const objectMatch = cleaned.match(/\{[\s\S]*\}/)
+    const candidate = arrayMatch?.[0] ?? objectMatch?.[0]
+    if (!candidate) {
+      throw new Error('No JSON array or object found in model output.')
+    }
+    parsed = JSON.parse(candidate)
+  }
+
+  let items: unknown = parsed
+  if (!Array.isArray(items) && parsed && typeof parsed === 'object') {
+    const obj = parsed as Record<string, unknown>
+    items = obj.entries ?? obj.blocks ?? obj.lines ?? obj.rows
+  }
+
+  if (!Array.isArray(items)) {
+    throw new Error('Parsed JSON did not contain an array of entries/blocks/lines.')
+  }
+
+  return (items as RawVisionItem[])
+    .map((item): VisionNoteEntry => ({
+      column: item.column === 2 ? 2 : defaultColumn,
+      no: item.no,
+      date: item.date,
+      reference: String(item.reference ?? item.text ?? item.line ?? item.content ?? '').trim(),
+      bbox: item.bbox
+    }))
+    .filter((item) => item.reference.length > 0)
 }
 
 const VISION_TIMEOUT_MS = 60_000
@@ -140,10 +210,11 @@ export default defineEventHandler(async (event): Promise<VisionResponse> => {
       : `${baseUrl}/${model}:generateContent`
 
     const prompt = [
-      'Extract all handwritten Indonesian Bible note rows from this ruled notebook image.',
-      'Return ONLY a JSON array of objects with shape:',
-      '[{ "column": 1 | 2, "no": "string", "date": "string", "reference": "Book Chapter:Verse", "bbox": { "x0": number, "y0": number, "x1": number, "y1": number } }]',
-      'For bbox, return normalized coordinates in range 0 to 1000 relative to THIS image width and height (0,0 is top-left, 1000,1000 is bottom-right), tightly wrapping each row.',
+      'Transcribe ALL handwritten text lines visible in this notebook image, in reading order.',
+      'This may be general notes, song lyrics, lists, or Indonesian Bible references — do NOT discard non-Bible text.',
+      'Return ONLY a raw JSON array (no markdown fences) of objects with shape:',
+      '[{ "column": 1 | 2, "no": "string (optional)", "date": "string (optional)", "reference": "exact transcribed line text", "bbox": { "x0": number, "y0": number, "x1": number, "y1": number } }]',
+      'For bbox, return normalized coordinates in range 0 to 1000 relative to THIS image width and height (0,0 is top-left, 1000,1000 is bottom-right), tightly wrapping each line.',
       `Default column value to ${column} if single column.`
     ].join(' ')
 
@@ -221,25 +292,42 @@ export default defineEventHandler(async (event): Promise<VisionResponse> => {
       clearTimeout(timeoutId)
     }
 
-    const rawContent = extractTextFromGenerateContent(response)
-    const jsonMatch = rawContent.match(/\[[\s\S]*\]/)
-    let parsed: unknown = []
+    const { text: rawContent, finishReason, blockReason } =
+      extractTextFromGenerateContent(response)
+
+    let entries: VisionNoteEntry[]
     try {
-      parsed = JSON.parse(jsonMatch ? jsonMatch[0] : '[]')
-    } catch {
-      parsed = []
+      entries = parseVisionEntries(rawContent, column)
+    } catch (parseErr: unknown) {
+      const reason = parseErr instanceof Error ? parseErr.message : 'Invalid JSON output.'
+      console.error('[ocr-vision] Failed to parse Gemini output', {
+        requestId,
+        column,
+        model,
+        finishReason,
+        blockReason,
+        reason,
+        rawContentPreview: rawContent.slice(0, 800)
+      })
+      throw createError({
+        statusCode: 502,
+        statusMessage: `Vision OCR returned unparseable output: ${reason}${finishReason ? ` (finishReason: ${finishReason})` : ''}`
+      })
+    }
+
+    if (entries.length === 0) {
+      console.error('[ocr-vision] Parsed 0 entries from Gemini output', {
+        requestId,
+        column,
+        model,
+        finishReason,
+        blockReason,
+        rawContentPreview: rawContent.slice(0, 800)
+      })
     }
 
     return {
-      entries: Array.isArray(parsed)
-        ? (parsed as VisionNoteEntry[]).map((item) => ({
-            column: item.column === 2 ? 2 : column,
-            no: item.no,
-            date: item.date,
-            reference: String(item.reference ?? '').trim(),
-            bbox: item.bbox
-          }))
-        : [],
+      entries,
       provider: model
     }
   }
